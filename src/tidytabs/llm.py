@@ -28,14 +28,21 @@ MAX_EXAMPLES = 200
 _WINDOWS_SYSTEM = """You organize a software engineer's browser tabs into windows.
 You get the open tabs summarized by site: site (number of tabs): sample titles.
 Return only JSON: {"windows": [{"name": "<2-4 word window name>", "description": "<one line: what belongs in this window>"}]}
-Use 6-12 windows, by project or task, not only by site. Include one window for personal tabs and one for reading later."""
+Use up to 16 windows, by project or task, not only by site.
+Each window holds one topic. Never join two topics in one window or one name: no "&" or "and" between topics.
+A topic with fewer than 5 tabs gets no window: leave it out. The tool puts those tabs in a window named Other.
+Do not name a window Other yourself."""
 
 _DESCRIBE_SYSTEM = """You name a user's existing browser windows.
 For each window you get its number, its tab count, and its tabs summarized by site.
 Return only JSON: {"windows": [{"n": <window number>, "name": "<2-4 word name>", "description": "<one line: what is in this window>"}]}
-Name every window. Give each window a different name.
+Name every window. Give each window a different name. Name it by project, task, or topic, never by a site name.
 Some windows have a current name. Keep the current name when it still fits the tabs.
-Change it only when the window's content clearly changed."""
+Change it only when the window's content clearly changed.
+Each window should hold one topic. Never join two topics in one name: no "&" or "and" between topics.
+If a window holds two or more unrelated topics with 5 or more tabs each, split it. In place of "name" and
+"description", give "split": [{"name": ..., "description": ...}, ...], with the largest topic first.
+A window named Other holds small topics on purpose. Keep its name Other and do not split it."""
 
 _CLOSE_QUESTION = {
     "type": "noul",
@@ -95,7 +102,7 @@ class Window:
 @dataclass(frozen=True)
 class JevPlacement:
     model: str
-    placements: dict[str, tuple[str, float]]  # tab id -> (window name, confidence)
+    placements: dict[str, tuple[str | None, float]]  # tab id -> (window name or None for "fits none", confidence)
     cost: float
 
 
@@ -183,6 +190,8 @@ class JevDecider:
         """Ask which window each tab belongs in. Window keys are w1..wN, mapped back to names."""
         names = {f"w{i}": w.name for i, w in enumerate(windows, start=1)}
         criteria = {f"w{i}": f"{w.name}: {w.description}" for i, w in enumerate(windows, start=1)}
+        # Without this option, Jev must force a tab into the closest window, even a window that does not fit.
+        criteria["none"] = "None of these windows fits this tab."
 
         def question(key: str) -> dict:
             return {
@@ -194,15 +203,20 @@ class JevDecider:
                 "criteria": criteria,
             }
 
-        placements: dict[str, tuple[str, float]] = {}
+        placements: dict[str, tuple[str | None, float]] = {}
         model, cost = self.model, 0.0
         for batch, data in self._ask(tabs, "Open tabs (title | URL):\n", lambda n, t: _tab_line(f"tab_{n}", t), question):
             model, cost = data.get("model", model), cost + (data.get("usage") or {}).get("cost", 0.0)
             answers = data.get("answers") or {}
             for n, t in batch:
                 answer = answers.get(f"tab_{n}") or {}
-                if answer.get("type") == "choice" and answer.get("choice") in names:
-                    placements[t.tab_id] = (names[answer["choice"]], float(answer.get("confidence", 0.0)))
+                if answer.get("type") != "choice":
+                    continue
+                confidence = float(answer.get("confidence", 0.0))
+                if answer.get("choice") in names:
+                    placements[t.tab_id] = (names[answer["choice"]], confidence)
+                elif answer.get("choice") == "none":
+                    placements[t.tab_id] = (None, confidence)  # fits no window
         return JevPlacement(model, placements, round(cost, 10))
 
     def match(self, tabs: list[Tab], query: str) -> JevResult:
@@ -287,7 +301,8 @@ class Advisor:
 
     def describe_windows(self, tabs: list[Tab], current: dict[str, str] | None = None) -> dict[str, Window]:
         """Name and describe each existing window. `current` holds the names the windows have now.
-        Windows the model skips get a local name."""
+        Windows the model skips get a local name. A window that the model splits keeps the first part,
+        and each other part is returned as a proposed new window with the key "new:1", "new:2", and so on."""
         current = current or {}
         by_window = windows_in_order(tabs)
         ids = list(by_window)
@@ -301,10 +316,23 @@ class Advisor:
             for n, (window_id, members) in enumerate(by_window.items())
         )
         parsed = self._chat(_DESCRIBE_SYSTEM, user)
-        named = {}
+        named: dict[str, Window] = {}
+        new: list[Window] = []
         for w in parsed.get("windows", []):
             n = w.get("n") if isinstance(w, dict) else None
-            if isinstance(n, int) and 0 <= n < len(ids) and w.get("name"):
-                named[ids[n]] = Window(str(w["name"]).strip(), str(w.get("description", "")).strip())
+            if not (isinstance(n, int) and 0 <= n < len(ids)):
+                continue
+            parts = [_window(x) for x in w.get("split") or [] if isinstance(x, dict) and x.get("name")]
+            if parts:
+                named[ids[n]] = parts[0]
+                new += parts[1:]
+            elif w.get("name"):
+                named[ids[n]] = _window(w)
         fallback = local_window_names(tabs)
-        return _unique({window_id: named.get(window_id, fallback[window_id]) for window_id in ids})
+        result = {window_id: named.get(window_id, fallback[window_id]) for window_id in ids}
+        result.update({f"new:{i}": w for i, w in enumerate(new, start=1)})
+        return _unique(result)
+
+
+def _window(item: dict) -> Window:
+    return Window(str(item["name"]).strip(), str(item.get("description", "")).strip())

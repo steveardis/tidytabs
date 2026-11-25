@@ -57,10 +57,10 @@ KEEP_ALL = "Keep all tabs in this group"
 SKIP = "Skip this group (learn nothing)"
 FINISH = "Stop the review here"
 
-MIN_WINDOW_GROUP = 3
-MAX_WINDOWS = 12
+MIN_WINDOW_TABS = 5  # a smaller topic goes to the Other window
+MAX_WINDOWS = 16
 MIN_PLACE_CONFIDENCE = 0.6
-UNSORTED = "Unsorted"
+OTHER = "Other"
 CANCEL = "Cancel"
 MATCH_THRESHOLD = 0.5
 MAX_RESULTS = 10
@@ -206,7 +206,8 @@ def run_review(browser, history: History, prompter: Prompter, advisor, console: 
 
 
 def _ai_groups(tabs: list[Tab], namer, placer, console: Console) -> dict[str, list[str]] | None:
-    """A chat model names the windows, then Jev places each tab. Unsure tabs go to the Unsorted window."""
+    """A chat model names the windows, then Jev places each tab. Unsure tabs, tabs that fit no window,
+    and topics with fewer than MIN_WINDOW_TABS tabs go to the Other window."""
     if namer is None or placer is None:
         return None
     started = time.monotonic()
@@ -222,19 +223,20 @@ def _ai_groups(tabs: list[Tab], namer, placer, console: Console) -> dict[str, li
     console.print(
         f"[bold]{placement.model}[/] placed {len(placement.placements)} of {len(tabs)} tabs"
         f" in {time.monotonic() - started:.1f} s (cost ${placement.cost:.4f})."
-        f" {len(tabs) - len(sure)} tabs below {MIN_PLACE_CONFIDENCE:.0%} confidence go to the {UNSORTED} window."
+        f" {len(tabs) - len(sure)} tabs that fit no window, or below {MIN_PLACE_CONFIDENCE:.0%} confidence,"
+        f" go to the {OTHER} window."
     )
-    groups: dict[str, list[str]] = {w.name: [] for w in windows[:MAX_WINDOWS]}
+    groups: dict[str, list[str]] = {w.name: [] for w in windows[:MAX_WINDOWS] if w.name != OTHER}
     for tab in tabs:
         if sure.get(tab.tab_id) in groups:
             groups[sure[tab.tab_id]].append(tab.tab_id)
-    return _with_unsorted(tabs, groups)
+    return _with_other(tabs, {name: ids for name, ids in groups.items() if len(ids) >= MIN_WINDOW_TABS})
 
 
-def _with_unsorted(tabs: list[Tab], groups: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Put every tab that is in no group into one Unsorted group, so no small windows remain."""
+def _with_other(tabs: list[Tab], groups: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Put every tab that is in no group into one Other group, so no small windows remain."""
     grouped = {tid for ids in groups.values() for tid in ids}
-    return {**groups, UNSORTED: [t.tab_id for t in tabs if t.tab_id not in grouped]}
+    return {**groups, OTHER: [t.tab_id for t in tabs if t.tab_id not in grouped]}
 
 
 def _existing_plans(tabs: list[Tab], namer, placer, console: Console, current: dict[str, str]):
@@ -245,7 +247,11 @@ def _existing_plans(tabs: list[Tab], namer, placer, console: Console, current: d
     )
     if not described:
         return None
-    console.print(f"Keeping your {len(described)} windows. Use --fresh to plan new windows from scratch.")
+    kept = [w for key, w in described.items() if not key.startswith("new:")]
+    new = [w for key, w in described.items() if key.startswith("new:")]
+    console.print(f"Keeping your {len(kept)} windows. Use --fresh to plan new windows from scratch.")
+    if new:
+        console.print(f"Proposed new windows, split from mixed windows: {', '.join(w.name for w in new)}.")
     window_of = {w.name: window_id for window_id, w in described.items()}
     started = time.monotonic()
     placement = _optional_ai(
@@ -257,10 +263,22 @@ def _existing_plans(tabs: list[Tab], namer, placer, console: Console, current: d
         f"[bold]{placement.model}[/] placed {len(placement.placements)} of {len(tabs)} tabs"
         f" in {time.monotonic() - started:.1f} s (cost ${placement.cost:.4f})."
         f" Tabs below {MIN_PLACE_CONFIDENCE:.0%} confidence stay where they are."
+        f" Tabs that fit no window go to the {OTHER} window."
     )
-    placements = {tid: (window_of[name], conf) for tid, (name, conf) in placement.placements.items() if name in window_of}
-    plans = plan_existing(tabs, placements, {wid: w.name for wid, w in described.items()}, MIN_PLACE_CONFIDENCE)
-    return plans, described
+    # Tabs that fit no window go to the Other window. If no window has that name, a new one is made.
+    other_key = next((wid for wid, w in described.items() if w.name == OTHER), "new:other")
+    names = {wid: w.name for wid, w in described.items()}
+    names.setdefault(other_key, OTHER)
+    placements = {}
+    for tid, (name, conf) in placement.placements.items():
+        if name is None:
+            placements[tid] = (other_key, conf)
+        elif name in window_of:
+            placements[tid] = (window_of[name], conf)
+    plans = plan_existing(tabs, placements, names, MIN_PLACE_CONFIDENCE)
+    # A new window for only a few tabs is not worth it, so those tabs stay. Other is the exception.
+    plans = [p for p in plans if p.target_window_id is not None or p.name == OTHER or len(p.tabs) >= MIN_WINDOW_TABS]
+    return plans, {wid: w for wid, w in described.items() if not wid.startswith("new:")}
 
 
 def _current_names(state: dict[str, WindowGroups]) -> dict[str, str]:
@@ -303,12 +321,13 @@ def run_organize(browser, history: History, prompter: Prompter, namer, placer, c
     else:
         groups = _ai_groups(tabs, namer, placer, console)
         if not groups:
-            big = [g for g in group_by_category(tabs) if len(g.tabs) >= MIN_WINDOW_GROUP][:MAX_WINDOWS]
-            groups = _with_unsorted(tabs, {g.name: [t.tab_id for t in g.tabs] for g in big})
+            big = [g for g in group_by_category(tabs) if len(g.tabs) >= MIN_WINDOW_TABS][:MAX_WINDOWS]
+            groups = _with_other(tabs, {g.name: [t.tab_id for t in g.tabs] for g in big})
         plans = plan_windows(tabs, groups)
 
     for plan, result in _move_selected(browser, plans, prompter, console):
-        if existing is None and result.window_id:
+        # Fresh plans name every target window. Kept windows are already named, so only new ones are added.
+        if result.window_id and (existing is None or plan.target_window_id is None):
             labels[result.window_id] = plan.name
     # Label after the moves: a tab that moves into a window does not join its group by itself.
     if labels:
@@ -353,7 +372,8 @@ def run_windows(browser, prompter: Prompter, namer, console: Console) -> None:
             console, f"Asking {namer.model} to describe your windows...",
             lambda: namer.describe_windows(tabs, _current_names(state)),
         )
-    if described:
+    if described:  # this command does not move tabs, so proposed new windows are left out
+        described = {wid: w for wid, w in described.items() if not wid.startswith("new:")}
         _apply_labels(browser, {window_id: w.name for window_id, w in described.items()}, state, console)
     described = described or local_window_names(tabs)
     by_window = windows_in_order(tabs)

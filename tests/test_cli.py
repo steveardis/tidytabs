@@ -1,5 +1,7 @@
 import io
 
+import tidytabs.cli as cli_module
+
 from rich.console import Console
 
 from tidytabs.browser import ActionResult
@@ -195,7 +197,8 @@ def test_review_falls_back_to_learned_scores_when_ai_fails(tmp_path):
     assert seen == {"s1": False, "s2": True}
 
 
-def test_organize_moves_selected_groups(tmp_path):
+def test_organize_moves_selected_groups(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_module, "MIN_WINDOW_TABS", 3)
     history = History(tmp_path / "h.db")
     t = [
         Tab("w1", "j1", 0, "A-1", "https://acme.atlassian.net/browse/A-1"),
@@ -211,7 +214,8 @@ def test_organize_moves_selected_groups(tmp_path):
     assert browser.moved == [("w2", ["j1"])]
 
 
-def test_organize_uses_named_windows_and_jev_placement(tmp_path):
+def test_organize_uses_named_windows_and_jev_placement(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_module, "MIN_WINDOW_TABS", 2)
     history = History(tmp_path / "h.db")
     t = [
         Tab("w1", "a", 0, "A", "https://x.com/a"),
@@ -224,15 +228,17 @@ def test_organize_uses_named_windows_and_jev_placement(tmp_path):
     namer = FakeNamer([Window("Kafka work", "Kafka"), Window("Reading", "Articles")])
     placer = FakePlacer({
         "a": ("Kafka work", 0.9), "b": ("Kafka work", 0.8),
-        "c": ("Kafka work", 0.3),  # unsure: goes to the Unsorted window
+        "c": ("Kafka work", 0.3),  # unsure: goes to the Other window
         "d": ("Reading", 0.9),
-    })  # e has no answer: also Unsorted
+    })  # e has no answer: also Other
     prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
     run_organize(browser, history, prompter, namer=namer, placer=placer, console=quiet(), fresh=True)
-    assert browser.moved == [(None, ["a", "b"]), (None, ["c", "e"])]
+    # "Reading" has only d (below the minimum of 2), so d joins c and e in Other. w3 holds 2 of them: its home.
+    assert browser.moved == [(None, ["a", "b"]), ("w3", ["c"])]
 
 
-def test_organize_without_ai_puts_small_categories_in_unsorted(tmp_path):
+def test_organize_without_ai_puts_small_categories_in_other(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_module, "MIN_WINDOW_TABS", 3)
     history = History(tmp_path / "h.db")
     t = [
         Tab("w1", "j1", 0, "A-1", "https://acme.atlassian.net/browse/A-1"),
@@ -397,7 +403,8 @@ def test_organize_labels_the_windows_it_keeps(tmp_path):
     assert browser.labels == [("w1", "Streaming"), ("w2", "Recipes")]
 
 
-def test_organize_fresh_labels_new_windows(tmp_path):
+def test_organize_fresh_labels_new_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_module, "MIN_WINDOW_TABS", 2)
     browser = FakeBrowser([
         Tab("w1", "a", 0, "A", "https://x.com/a"),
         Tab("w2", "b", 0, "B", "https://y.com/b"),
@@ -407,3 +414,92 @@ def test_organize_fresh_labels_new_windows(tmp_path):
     prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
     run_organize(browser, History(tmp_path / "h.db"), prompter, namer=namer, placer=placer, console=quiet(), fresh=True)
     assert browser.labels == [("new-1", "Kafka work")]
+
+
+def test_organize_fresh_puts_small_and_unfitting_topics_in_other(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_module, "MIN_WINDOW_TABS", 3)
+    t = [Tab("w1", f"r{i}", i, f"Recipe {i}", f"https://food.com/{i}") for i in range(3)]
+    t += [Tab("w2", "g1", 0, "PSA Sabre", "https://guns.com/1"), Tab("w2", "g2", 1, "Rifle", "https://guns.com/2")]
+    t += [Tab("w3", "x", 0, "Odd", "https://odd.com/")]
+    browser = FakeBrowser(t)
+    namer = FakeNamer([Window("Recipes", "Cooking"), Window("Firearms", "Rifles")])
+    placer = FakePlacer({"r0": ("Recipes", 0.9), "r1": ("Recipes", 0.9), "r2": ("Recipes", 0.9),
+                         "g1": ("Firearms", 0.9), "g2": ("Firearms", 0.9)})  # "x": Jev answered none
+    prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
+    run_organize(browser, History(tmp_path / "h.db"), prompter, namer=namer, placer=placer, console=quiet(), fresh=True)
+    # Recipes (3 tabs) gets a window; Firearms (2 tabs, below the minimum) and the unfitting tab go to Other
+    assert browser.moved == [("w2", ["x"])]
+    assert ("w2", "Other") in browser.labels
+
+
+def test_organize_splits_a_mixed_window_into_a_new_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_module, "MIN_WINDOW_TABS", 2)
+    t = [
+        Tab("w1", "r1", 0, "Crab cakes", "https://food.com/1"),
+        Tab("w1", "r2", 1, "Soup", "https://food.com/2"),
+        Tab("w1", "g1", 2, "PSA Sabre", "https://guns.com/1"),
+        Tab("w1", "g2", 3, "Rifle", "https://guns.com/2"),
+        Tab("w2", "k", 0, "Kafka", "https://kafka.com/"),
+        Tab("w2", "k2", 1, "Kafka 2", "https://kafka.com/2"),
+    ]
+    browser = FakeBrowser(t)
+    namer = FakeNamer(described={"w1": Window("Recipes", "Cooking"), "w2": Window("Streaming", "Kafka"),
+                                 "new:1": Window("Firearms", "Rifles")})
+    placer = FakePlacer({"r1": ("Recipes", 0.9), "r2": ("Recipes", 0.9), "g1": ("Firearms", 0.9),
+                         "g2": ("Firearms", 0.9), "k": ("Streaming", 0.9), "k2": ("Streaming", 0.9)})
+    prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
+    run_organize(browser, History(tmp_path / "h.db"), prompter, namer=namer, placer=placer, console=quiet())
+    assert browser.moved == [(None, ["g1", "g2"])]
+    assert browser.labels == [("w1", "Recipes"), ("w2", "Streaming"), ("new-1", "Firearms")]
+
+
+def test_organize_drops_a_split_that_is_too_small(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_module, "MIN_WINDOW_TABS", 3)
+    t = [Tab("w1", "r1", 0, "Crab", "https://food.com/1"), Tab("w1", "g1", 1, "Sabre", "https://guns.com/1"),
+         Tab("w2", "k", 0, "Kafka", "https://kafka.com/")]
+    browser = FakeBrowser(t)
+    namer = FakeNamer(described={"w1": Window("Recipes", "Cooking"), "w2": Window("Streaming", "Kafka"),
+                                 "new:1": Window("Firearms", "Rifles")})
+    placer = FakePlacer({"g1": ("Firearms", 0.9)})
+    run_organize(browser, History(tmp_path / "h.db"), FakePrompter(), namer=namer, placer=placer, console=quiet())
+    assert browser.moved == []
+
+
+def test_windows_ignores_proposed_new_windows(tmp_path):
+    browser = FakeBrowser(two_windows())
+    namer = FakeNamer(described={"w1": Window("Streaming", "Kafka"), "w2": Window("Recipes", "Cooking"),
+                                 "new:1": Window("Firearms", "Rifles")})
+    run_windows(browser, FakePrompter(choices=[CANCEL]), namer=namer, console=quiet())
+    assert browser.labels == [("w1", "Streaming"), ("w2", "Recipes")]
+
+
+def mixed_kitchen():
+    return [
+        Tab("w1", "r1", 0, "Crab cakes", "https://food.com/1"),
+        Tab("w1", "r2", 1, "Soup", "https://food.com/2"),
+        Tab("w1", "g1", 2, "PSA Sabre", "https://guns.com/1"),
+        Tab("w2", "k", 0, "Kafka", "https://kafka.com/"),
+        Tab("w2", "k2", 1, "Kafka 2", "https://kafka.com/2"),
+    ]
+
+
+def test_organize_moves_tabs_that_fit_no_window_to_a_new_other_window(tmp_path):
+    browser = FakeBrowser(mixed_kitchen())
+    namer = FakeNamer(described={"w1": Window("Recipes", "Cooking"), "w2": Window("Streaming", "Kafka")})
+    placer = FakePlacer({"r1": ("Recipes", 0.9), "r2": ("Recipes", 0.9), "g1": (None, 0.9),
+                         "k": ("Streaming", 0.9), "k2": (None, 0.4)})  # k2: unsure, so it stays
+    prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
+    run_organize(browser, History(tmp_path / "h.db"), prompter, namer=namer, placer=placer, console=quiet())
+    assert browser.moved == [(None, ["g1"])]
+    assert browser.labels[-1] == ("new-1", "Other")
+
+
+def test_organize_uses_an_existing_other_window(tmp_path):
+    t = mixed_kitchen() + [Tab("w3", "o", 0, "Odd", "https://odd.com/")]
+    browser = FakeBrowser(t)
+    namer = FakeNamer(described={"w1": Window("Recipes", "Cooking"), "w2": Window("Streaming", "Kafka"),
+                                 "w3": Window("Other", "Small topics")})
+    placer = FakePlacer({"g1": (None, 0.9)})
+    prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
+    run_organize(browser, History(tmp_path / "h.db"), prompter, namer=namer, placer=placer, console=quiet())
+    assert browser.moved == [("w3", ["g1"])]
