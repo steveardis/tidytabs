@@ -130,6 +130,13 @@ class ExtensionClient:
             groups[str(w["id"])] = WindowGroups(title, len(titled))
         return groups
 
+    def bookmark(self, tabs: list[Tab], folder: str, subfolder: str) -> set[str]:
+        """Save tabs as bookmarks in folder / subfolder. Return the URLs that could not be saved."""
+        result = self._call(
+            "bookmark", folder=folder, subfolder=subfolder, items=[{"title": t.title, "url": t.url} for t in tabs]
+        )
+        return set(result.get("failed", []))
+
     def label(self, window_id: str, title: str, color: str) -> None:
         """Put the window's unpinned tabs into one tab group named `title`."""
         self._call("label", windowId=int(window_id), title=title, color=color)

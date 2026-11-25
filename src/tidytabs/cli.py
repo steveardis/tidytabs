@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -55,6 +55,8 @@ PICK = "Pick tabs one by one"
 CLOSE_ALL = "Close all tabs in this group"
 KEEP_ALL = "Keep all tabs in this group"
 SKIP = "Skip this group (learn nothing)"
+READ_LATER = "Save to read later and close"
+READ_LATER_FOLDER = "tidytabs read later"
 FINISH = "Stop the review here"
 
 MIN_WINDOW_TABS = 5  # a smaller topic goes to the Other window
@@ -142,7 +144,8 @@ def _label(tab: Tab, reason: str = "") -> str:
     return f"{title}  [{reason}]" if reason else title
 
 
-def run_review(browser, history: History, prompter: Prompter, advisor, console: Console) -> None:
+def run_review(browser, history: History, prompter: Prompter, advisor, console: Console, saver=None) -> None:
+    """`saver` is the extension client, or None. With it, a group can be saved as bookmarks and closed."""
     now = datetime.now(timezone.utc)
     tabs = browser.list_tabs()
     history.mark_seen(tabs, now)
@@ -164,13 +167,18 @@ def run_review(browser, history: History, prompter: Prompter, advisor, console: 
 
     to_close: list[Tab] = []
     to_keep: list[Tab] = []
+    to_save: list[Tab] = []
+    options = [CLOSE_SUGGESTED, PICK, CLOSE_ALL] + ([READ_LATER] if saver else []) + [KEEP_ALL, SKIP, FINISH]
     for g in groups:
         suggested = [t for t in g.tabs if suggestions[t.tab_id].close]
         console.print(f"\n[bold]{g.name}[/]: {len(g.tabs)} tabs, {len(suggested)} suggested for close")
-        answer = prompter.choose(f"{g.name}: what do you want to do?", [CLOSE_SUGGESTED, PICK, CLOSE_ALL, KEEP_ALL, SKIP, FINISH])
+        answer = prompter.choose(f"{g.name}: what do you want to do?", options)
         if answer == FINISH:
             break
         if answer == SKIP:
+            continue
+        if answer == READ_LATER:
+            to_save += g.tabs
             continue
         if answer == CLOSE_SUGGESTED:
             chosen = {t.tab_id for t in suggested}
@@ -184,13 +192,18 @@ def run_review(browser, history: History, prompter: Prompter, advisor, console: 
         to_close += [t for t in g.tabs if t.tab_id in chosen]
         to_keep += [t for t in g.tabs if t.tab_id not in chosen]
 
-    if not to_close and not to_keep:
+    if not to_close and not to_keep and not to_save:
         console.print("Nothing reviewed.")
         return
-    if to_close and not prompter.confirm(f"Close {len(to_close)} tabs now?"):
+    question = f"Close {len(to_close) + len(to_save)} tabs now?"
+    if to_save:
+        question += f" ({len(to_save)} are saved to \"{READ_LATER_FOLDER}\" first.)"
+    if (to_close or to_save) and not prompter.confirm(question):
         console.print("No tabs closed. Nothing recorded.")
         return
 
+    saved = _save_for_later(saver, to_save, console)
+    to_close = to_close + saved
     result = browser.close_tabs(to_close)
     missing = set(result.missing)
     # Duplicates and empty pages say nothing about the user's taste, so they are not learned from.
@@ -203,6 +216,24 @@ def run_review(browser, history: History, prompter: Prompter, advisor, console: 
         + (f" ({len(missing)} were already gone)" if missing else "")
         + f". Learned from {len(learn_close)} closes and {len(learn_keep)} keeps."
     )
+
+
+def _save_for_later(saver, tabs: list[Tab], console: Console) -> list[Tab]:
+    """Save tabs as bookmarks in one folder for each day. Return the tabs that were saved.
+    A tab that could not be saved stays open."""
+    if not tabs:
+        return []
+    subfolder = date.today().isoformat()
+    try:
+        failed = saver.bookmark(tabs, READ_LATER_FOLDER, subfolder)
+    except ExtensionError as e:
+        console.print(f"[red]Could not save to read later, so those tabs stay open:[/] {e}")
+        return []
+    saved = [t for t in tabs if t.url not in failed]
+    console.print(f"Saved {len(saved)} tabs to bookmarks: {READ_LATER_FOLDER} / {subfolder}.")
+    if len(saved) < len(tabs):
+        console.print(f"[yellow]{len(tabs) - len(saved)} tabs could not be saved, so they stay open.[/]")
+    return saved
 
 
 def _ai_groups(tabs: list[Tab], namer, placer, console: Console) -> dict[str, list[str]] | None:
@@ -540,7 +571,11 @@ def main(argv: list[str] | None = None) -> int:
         browser = Browser(args.browser)
         if args.command == "review":
             decider = JevDecider(key, args.model) if key else None
-            run_review(browser, history, QuestionaryPrompter(), decider, console)
+            client = ExtensionClient(args.browser)
+            saver = client if client.available() and client.running_version() == bundled_extension_version() else None
+            if saver is None:
+                console.print("[dim]The extension is not ready, so \"read later\" is off for this review.[/]")
+            run_review(browser, history, QuestionaryPrompter(), decider, console, saver=saver)
         elif args.command == "organize":
             namer = Advisor(key, args.group_model) if key else None
             placer = JevDecider(key, args.model) if key else None

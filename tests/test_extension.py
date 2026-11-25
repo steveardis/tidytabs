@@ -159,3 +159,16 @@ def test_move_result_reports_the_target_window(sock_dir):
     serve_once(sock_dir / "brave.sock", lambda req: {"id": req["id"], "result": {"moved": 1, "missing": [], "windowId": 12}})
     result = ExtensionClient("brave", socket_dir=sock_dir).move_tabs([Tab("7", "70", 0, "A", "u")], None)
     assert result.window_id == "12"
+
+
+def test_bookmark_sends_folder_and_items(sock_dir):
+    received = serve_once(sock_dir / "brave.sock", lambda req: {"id": req["id"], "result": {"saved": 1, "failed": ["https://b/"]}})
+    tabs = [Tab("7", "70", 0, "A", "https://a/"), Tab("7", "71", 1, "B", "https://b/")]
+    failed = ExtensionClient("brave", socket_dir=sock_dir).bookmark(tabs, "tidytabs read later", "2026-11-25")
+    assert failed == {"https://b/"}
+    assert received["request"]["cmd"] == "bookmark"
+    assert received["request"]["args"] == {
+        "folder": "tidytabs read later",
+        "subfolder": "2026-11-25",
+        "items": [{"title": "A", "url": "https://a/"}, {"title": "B", "url": "https://b/"}],
+    }

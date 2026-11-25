@@ -5,7 +5,7 @@ import tidytabs.cli as cli_module
 from rich.console import Console
 
 from tidytabs.browser import ActionResult
-from tidytabs.cli import _close_stats, run_find, run_windows, CANCEL, CLOSE_SUGGESTED, FINISH, KEEP_ALL, PICK, SKIP, run_organize, run_review
+from tidytabs.cli import _close_stats, run_find, run_windows, CANCEL, CLOSE_SUGGESTED, READ_LATER, READ_LATER_FOLDER, FINISH, KEEP_ALL, PICK, SKIP, run_organize, run_review
 from tidytabs.history import History
 from tidytabs.extension import MoveResult, WindowGroups
 from tidytabs.llm import JevPlacement, JevResult, Window
@@ -503,3 +503,43 @@ def test_organize_uses_an_existing_other_window(tmp_path):
     prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
     run_organize(browser, History(tmp_path / "h.db"), prompter, namer=namer, placer=placer, console=quiet())
     assert browser.moved == [("w3", ["g1"])]
+
+
+class FakeSaver:
+    def __init__(self, fail=()):
+        self.fail = set(fail)
+        self.saved = []
+
+    def bookmark(self, tabs, folder, subfolder):
+        self.saved.append((folder, [t.tab_id for t in tabs]))
+        return {t.url for t in tabs if t.tab_id in self.fail}
+
+
+def test_review_saves_a_group_to_read_later_and_closes_it(tmp_path):
+    history = History(tmp_path / "h.db")
+    browser = FakeBrowser(tabs()[:2])
+    saver = FakeSaver()
+    prompter = FakePrompter(choices=[READ_LATER], confirms=[True])
+    run_review(browser, history, prompter, advisor=None, console=quiet(), saver=saver)
+    assert saver.saved == [(READ_LATER_FOLDER, ["j1", "j2"])]
+    assert [t.tab_id for t in browser.closed] == ["j1", "j2"]
+    assert history.feature_counts()[1:] == (2, 0)  # saved tabs count as closes
+
+
+def test_review_keeps_a_tab_open_if_saving_it_fails(tmp_path):
+    browser = FakeBrowser(tabs()[:2])
+    saver = FakeSaver(fail={"j2"})
+    run_review(browser, History(tmp_path / "h.db"), FakePrompter(choices=[READ_LATER], confirms=[True]),
+               advisor=None, console=quiet(), saver=saver)
+    assert [t.tab_id for t in browser.closed] == ["j1"]
+
+
+def test_review_offers_read_later_only_with_the_extension(tmp_path):
+    seen = {}
+
+    def stop(options):
+        seen["options"] = options
+        return FINISH
+
+    run_review(FakeBrowser(tabs()), History(tmp_path / "h.db"), FakePrompter(choices=[stop]), advisor=None, console=quiet())
+    assert READ_LATER not in seen["options"]

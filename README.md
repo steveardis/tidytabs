@@ -16,7 +16,7 @@ $ tidytabs find "crab meat recipe"
 | Command | What it does |
 |---|---|
 | `tidytabs` | Shows the commands, and whether the extension and the AI key are ready. |
-| `tidytabs review` | Groups your tabs (Jira, GitHub, Search, and so on) and suggests tabs to close. You choose what to close, and the tool learns from each choice. |
+| `tidytabs review` | Groups your tabs (Jira, GitHub, Search, and so on) and suggests tabs to close. You choose what to close or save to read later, and the tool learns from each choice. |
 | `tidytabs organize` | Sorts tabs into windows by topic. Tabs move without a reload. A second run moves only the tabs that are out of place. |
 | `tidytabs windows` | Gives each window a title and a description, shows the title as a tab group, and brings the window you pick to the front. |
 | `tidytabs find "words"` | Finds open tabs that match what you describe, and brings the tab you pick to the front. |
@@ -72,6 +72,8 @@ Duplicate tabs and empty new tab pages are always suggested for close. For all o
 
 - **With an OpenRouter key**, [TypeSafe Jev](https://openrouter.ai/typesafe/jev-1.14) decides. Jev is a decisions model: it answers typed questions with calibrated probabilities, not text. For each tab, the tool asks "should the user close this tab?" through the OpenRouter Decisions API, 300 tabs for each request. The context contains your 100 newest closes and 100 newest keeps as examples, your counts for each kind of tab, and the age of each tab. A tab is suggested for close at 70% or more. About 1,000 tabs take 2 to 3 seconds and cost about $0.01.
 - **Without a key, or if the AI call fails**, a local naive Bayes scorer decides from your history. It uses the kind of tab, the domain, the first part of the path, the title words, and the tab age.
+
+For each group, you can also choose "Save to read later and close". The tool saves the tabs as bookmarks in "Other bookmarks / tidytabs read later / <date>", and then closes them. Bookmarks sync to your other devices. A tab that cannot be saved stays open. This choice needs the browser extension.
 
 Each group that you review teaches the tool. Tabs that you close count as "close", and tabs that you leave open count as "keep". A skipped group teaches nothing. Duplicates teach nothing, because they say nothing about your preferences.
 
