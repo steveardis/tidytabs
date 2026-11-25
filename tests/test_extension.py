@@ -172,3 +172,21 @@ def test_bookmark_sends_folder_and_items(sock_dir):
         "subfolder": "2026-11-25",
         "items": [{"title": "A", "url": "https://a/"}, {"title": "B", "url": "https://b/"}],
     }
+
+
+def test_list_tabs_reads_tab_state(sock_dir):
+    windows = [{"id": 7, "tabs": [{"id": 70, "title": "A", "url": "https://a/", "lastAccessed": 1234.5,
+                                   "active": True, "pinned": False, "audible": True, "discarded": False}]}]
+    serve_once(sock_dir / "brave.sock", lambda req: {"id": req["id"], "result": windows})
+    [tab] = ExtensionClient("brave", socket_dir=sock_dir).list_tabs()
+    assert (tab.last_accessed, tab.active, tab.pinned, tab.audible, tab.discarded) == (1234.5, True, False, True, False)
+
+
+def test_close_and_sleep_send_tab_ids(sock_dir):
+    received = serve_once(sock_dir / "brave.sock", lambda req: {"id": req["id"], "result": {"closed": 1, "missing": []}})
+    ExtensionClient("brave", socket_dir=sock_dir).close_tabs([Tab("7", "70", 0, "A", "u")])
+    assert received["request"] == {"id": received["request"]["id"], "cmd": "close", "args": {"tabIds": [70]}}
+    (sock_dir / "brave.sock").unlink()  # the first fake host is done
+    received = serve_once(sock_dir / "brave.sock", lambda req: {"id": req["id"], "result": {"slept": 1, "failed": []}})
+    assert ExtensionClient("brave", socket_dir=sock_dir).sleep_tabs([Tab("7", "71", 0, "B", "u")]) == 1
+    assert received["request"]["cmd"] == "discard"

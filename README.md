@@ -20,6 +20,8 @@ $ tidytabs find "crab meat recipe"
 | `tidytabs organize` | Sorts tabs into windows by topic. Tabs move without a reload. A second run moves only the tabs that are out of place. |
 | `tidytabs windows` | Gives each window a title and a description, shows the title as a tab group, and brings the window you pick to the front. |
 | `tidytabs find "words"` | Finds open tabs that match what you describe, and brings the tab you pick to the front. |
+| `tidytabs tidy` | Closes duplicate tabs and puts tabs you have not used for 4 hours to sleep. It asks no questions. |
+| `tidytabs schedule on` | Runs `tidy` every hour in the background. `tidytabs schedule off` stops it. |
 | `tidytabs stats` | Shows how often you close and keep each kind of tab. |
 
 The AI parts are optional. Without an OpenRouter key, tidytabs uses only local rules and your own history, and no tab data leaves your Mac.
@@ -109,11 +111,21 @@ In both cases, each window holds one topic. The chat model names windows by proj
 
 `windows` names and describes each window with the chat model, or with the largest kinds of tab without a key. `find` asks Jev, for each tab, whether the tab matches your words, and shows up to 10 tabs at 50% or more. Without a key, `find` matches words in titles and URLs.
 
+### tidy: duplicates and sleeping tabs
+
+`tidy` asks no questions, so it does only safe changes:
+
+- It closes duplicate tabs and keeps the copy that you used most recently. One copy of each page always stays open. It also closes empty new tab pages.
+- It puts tabs to sleep that you have not used for 4 hours. A sleeping tab stays in its place but uses no memory until you click it.
+- It never closes or puts to sleep the active tab of a window, a pinned tab, or a tab that plays sound.
+
+Run `tidytabs tidy --dry-run` to see what would change. `tidytabs schedule on` runs `tidy` every hour with a macOS launch agent (`~/Library/LaunchAgents/com.tidytabs.tidy.plist`), and writes a log to `~/.local/share/tidytabs/tidy.log`.
+
 ### The browser extension
 
 Chromium's AppleScript support cannot move a tab without a reload. The tidytabs extension uses the browser's own `chrome.tabs.move` instead, so a moved tab keeps its page, scroll position, and back history. New windows open without focus.
 
-The browser starts a small native messaging host (a helper program) when the extension loads. The command line tool talks to that helper through a Unix socket at `~/.local/share/tidytabs/<browser>.sock`. Only your user can open the socket. `organize`, `windows`, and `find` need the extension. If it is not running, or if it is older than the project, the tool stops before it changes anything and tells you what to do.
+The browser starts a small native messaging host (a helper program) when the extension loads. The command line tool talks to that helper through a Unix socket at `~/.local/share/tidytabs/<browser>.sock`. Only your user can open the socket. `organize`, `windows`, `find`, and `tidy` need the extension. If it is not running, or if it is older than the project, the tool stops before it changes anything and tells you what to do.
 
 ### Web apps
 

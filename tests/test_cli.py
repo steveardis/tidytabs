@@ -5,7 +5,7 @@ import tidytabs.cli as cli_module
 from rich.console import Console
 
 from tidytabs.browser import ActionResult
-from tidytabs.cli import _close_stats, run_find, run_windows, CANCEL, CLOSE_SUGGESTED, READ_LATER, READ_LATER_FOLDER, FINISH, KEEP_ALL, PICK, SKIP, run_organize, run_review
+from tidytabs.cli import _close_stats, run_find, run_tidy, run_windows, CANCEL, CLOSE_SUGGESTED, READ_LATER, READ_LATER_FOLDER, FINISH, KEEP_ALL, PICK, SKIP, run_organize, run_review
 from tidytabs.history import History
 from tidytabs.extension import MoveResult, WindowGroups
 from tidytabs.llm import JevPlacement, JevResult, Window
@@ -21,6 +21,7 @@ class FakeBrowser:
         self.moved = []
         self.focused = []
         self.labels = []
+        self.slept = []
         self.groups = {}
 
     def list_tabs(self):
@@ -35,6 +36,10 @@ class FakeBrowser:
 
     def label(self, window_id, title, color):
         self.labels.append((window_id, title))
+
+    def sleep_tabs(self, tabs):
+        self.slept.extend(tabs)
+        return len(tabs)
 
     def focus(self, window_id, tab_id=None):
         self.focused.append((window_id, tab_id))
@@ -543,3 +548,29 @@ def test_review_offers_read_later_only_with_the_extension(tmp_path):
 
     run_review(FakeBrowser(tabs()), History(tmp_path / "h.db"), FakePrompter(choices=[stop]), advisor=None, console=quiet())
     assert READ_LATER not in seen["options"]
+
+
+def test_tidy_closes_duplicates_and_sleeps_idle_tabs(tmp_path):
+    now_ms = 100 * 3600 * 1000
+    t = [
+        Tab("w1", "a", 0, "A", "https://x.com/a", last_accessed=now_ms - 9 * 3600 * 1000),
+        Tab("w1", "b", 1, "A", "https://x.com/a", last_accessed=now_ms - 1000),
+        Tab("w1", "c", 2, "C", "https://y.com/c", last_accessed=now_ms - 6 * 3600 * 1000),
+    ]
+    browser = FakeBrowser(t)
+    console = quiet()
+    run_tidy(browser, console, now_ms=now_ms)
+    assert [x.tab_id for x in browser.closed] == ["a"]
+    assert [x.tab_id for x in browser.slept] == ["c"]
+    assert "Closed 1 duplicate tabs" in console.file.getvalue()
+
+
+def test_tidy_dry_run_changes_nothing(tmp_path):
+    now_ms = 100 * 3600 * 1000
+    t = [Tab("w1", "a", 0, "A", "https://x.com/a", last_accessed=now_ms - 9 * 3600 * 1000),
+         Tab("w1", "b", 1, "A", "https://x.com/a", last_accessed=now_ms)]
+    browser = FakeBrowser(t)
+    console = quiet()
+    run_tidy(browser, console, now_ms=now_ms, dry_run=True)
+    assert browser.closed == [] and browser.slept == []
+    assert "Would close 1 duplicate tabs" in console.file.getvalue()
