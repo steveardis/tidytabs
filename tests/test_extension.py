@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tidytabs.extension import (
+    WindowGroups,
     ExtensionClient,
     ExtensionError,
     extension_id_from_key,
@@ -134,3 +135,27 @@ def test_install_quotes_a_python_path_with_spaces(tmp_path):
     )
     script = (tmp_path / "data" / "native-host").read_text()
     assert "exec '/Applications/My Python/bin/python3' -m tidytabs.native_host" in script
+
+
+def test_window_groups_reads_group_titles_per_window(sock_dir):
+    windows = [
+        {"id": 7, "tabs": [{"id": 70, "title": "A", "url": "u", "groupId": 5}], "groups": [{"id": 5, "title": "Reading"}]},
+        {"id": 8, "tabs": [{"id": 80, "title": "B", "url": "u", "groupId": -1}], "groups": []},
+        {"id": 9, "tabs": [], "groups": [{"id": 1, "title": "x"}, {"id": 2, "title": "y"}]},
+    ]
+    serve_once(sock_dir / "brave.sock", lambda req: {"id": req["id"], "result": windows})
+    groups = ExtensionClient("brave", socket_dir=sock_dir).window_groups()
+    assert groups == {"7": WindowGroups("Reading", 1), "8": WindowGroups(None, 0), "9": WindowGroups(None, 2)}
+
+
+def test_label_sends_title_and_color(sock_dir):
+    received = serve_once(sock_dir / "brave.sock", lambda req: {"id": req["id"], "result": {"grouped": 3}})
+    ExtensionClient("brave", socket_dir=sock_dir).label("7", "Reading Later", "blue")
+    assert received["request"]["cmd"] == "label"
+    assert received["request"]["args"] == {"windowId": 7, "title": "Reading Later", "color": "blue"}
+
+
+def test_move_result_reports_the_target_window(sock_dir):
+    serve_once(sock_dir / "brave.sock", lambda req: {"id": req["id"], "result": {"moved": 1, "missing": [], "windowId": 12}})
+    result = ExtensionClient("brave", socket_dir=sock_dir).move_tabs([Tab("7", "70", 0, "A", "u")], None)
+    assert result.window_id == "12"

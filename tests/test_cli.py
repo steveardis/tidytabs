@@ -5,7 +5,7 @@ from rich.console import Console
 from tidytabs.browser import ActionResult
 from tidytabs.cli import _close_stats, run_find, run_windows, CANCEL, CLOSE_SUGGESTED, FINISH, KEEP_ALL, PICK, SKIP, run_organize, run_review
 from tidytabs.history import History
-from tidytabs.extension import MoveResult
+from tidytabs.extension import MoveResult, WindowGroups
 from tidytabs.llm import JevPlacement, JevResult, Window
 from tidytabs.models import Tab
 
@@ -18,6 +18,8 @@ class FakeBrowser:
         self.closed = []
         self.moved = []
         self.focused = []
+        self.labels = []
+        self.groups = {}
 
     def list_tabs(self):
         return list(self.tabs)
@@ -26,12 +28,18 @@ class FakeBrowser:
         self.closed.extend(tabs)
         return ActionResult(len(tabs), [])
 
+    def window_groups(self):
+        return self.groups
+
+    def label(self, window_id, title, color):
+        self.labels.append((window_id, title))
+
     def focus(self, window_id, tab_id=None):
         self.focused.append((window_id, tab_id))
 
     def move_tabs(self, tabs, target_window_id):
         self.moved.append((target_window_id, [t.tab_id for t in tabs]))
-        return MoveResult(len(tabs), [])
+        return MoveResult(len(tabs), [], target_window_id or f"new-{len(self.moved)}")
 
 
 class FakePrompter:
@@ -81,7 +89,8 @@ class FakeNamer:
     def name_windows(self, tabs):
         return self.windows
 
-    def describe_windows(self, tabs):
+    def describe_windows(self, tabs, current=None):
+        self.current = current
         return self.described
 
 
@@ -351,3 +360,50 @@ def test_no_command_shows_capabilities_and_status(tmp_path, monkeypatch, capsys)
         assert f"tidytabs {command}" in out
     assert "Extension: ready" in out
     assert "OpenRouter key: not found" in out
+
+
+def test_windows_labels_each_window_and_reports_renames(tmp_path):
+    browser = FakeBrowser(two_windows())
+    browser.groups = {"w1": WindowGroups("Kafka", 1), "w2": WindowGroups(None, 0)}
+    namer = FakeNamer(described={"w1": Window("Streaming", "Kafka"), "w2": Window("Recipes", "Cooking")})
+    console = quiet()
+    run_windows(browser, FakePrompter(choices=[CANCEL]), namer=namer, console=console)
+    assert namer.current == {"w1": "Kafka"}
+    assert browser.labels == [("w1", "Streaming"), ("w2", "Recipes")]
+    assert "Renamed: Kafka -> Streaming" in console.file.getvalue()
+
+
+def test_windows_never_merges_a_window_with_several_groups(tmp_path):
+    browser = FakeBrowser(two_windows())
+    browser.groups = {"w1": WindowGroups(None, 2), "w2": WindowGroups(None, 0)}
+    namer = FakeNamer(described={"w1": Window("Streaming", "Kafka"), "w2": Window("Recipes", "Cooking")})
+    run_windows(browser, FakePrompter(choices=[CANCEL]), namer=namer, console=quiet())
+    assert browser.labels == [("w2", "Recipes")]
+
+
+def test_windows_without_ai_does_not_label(tmp_path):
+    browser = FakeBrowser(two_windows())
+    run_windows(browser, FakePrompter(choices=[CANCEL]), namer=None, console=quiet())
+    assert browser.labels == []
+
+
+def test_organize_labels_the_windows_it_keeps(tmp_path):
+    browser = FakeBrowser(two_windows())
+    namer = FakeNamer(described={"w1": Window("Streaming", "Kafka"), "w2": Window("Recipes", "Cooking")})
+    placer = FakePlacer({"a": ("Streaming", 0.95), "b": ("Recipes", 0.9), "c": ("Recipes", 0.9), "d": ("Recipes", 0.9)})
+    prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
+    run_organize(browser, History(tmp_path / "h.db"), prompter, namer=namer, placer=placer, console=quiet())
+    assert browser.moved == [("w2", ["b"])]
+    assert browser.labels == [("w1", "Streaming"), ("w2", "Recipes")]
+
+
+def test_organize_fresh_labels_new_windows(tmp_path):
+    browser = FakeBrowser([
+        Tab("w1", "a", 0, "A", "https://x.com/a"),
+        Tab("w2", "b", 0, "B", "https://y.com/b"),
+    ])
+    namer = FakeNamer([Window("Kafka work", "Kafka")])
+    placer = FakePlacer({"a": ("Kafka work", 0.9), "b": ("Kafka work", 0.9)})
+    prompter = FakePrompter(picks=[lambda items: [v for _, v, _ in items]], confirms=[True])
+    run_organize(browser, History(tmp_path / "h.db"), prompter, namer=namer, placer=placer, console=quiet(), fresh=True)
+    assert browser.labels == [("new-1", "Kafka work")]

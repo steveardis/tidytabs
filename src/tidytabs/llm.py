@@ -33,7 +33,9 @@ Use 6-12 windows, by project or task, not only by site. Include one window for p
 _DESCRIBE_SYSTEM = """You name a user's existing browser windows.
 For each window you get its number, its tab count, and its tabs summarized by site.
 Return only JSON: {"windows": [{"n": <window number>, "name": "<2-4 word name>", "description": "<one line: what is in this window>"}]}
-Name every window. Give each window a different name."""
+Name every window. Give each window a different name.
+Some windows have a current name. Keep the current name when it still fits the tabs.
+Change it only when the window's content clearly changed."""
 
 _CLOSE_QUESTION = {
     "type": "noul",
@@ -283,13 +285,20 @@ class Advisor:
             if isinstance(w, dict) and w.get("name")
         ]
 
-    def describe_windows(self, tabs: list[Tab]) -> dict[str, Window]:
-        """Name and describe each existing window. Windows the model skips get a local name."""
+    def describe_windows(self, tabs: list[Tab], current: dict[str, str] | None = None) -> dict[str, Window]:
+        """Name and describe each existing window. `current` holds the names the windows have now.
+        Windows the model skips get a local name."""
+        current = current or {}
         by_window = windows_in_order(tabs)
         ids = list(by_window)
+
+        def header(n: int, window_id: str, members: list[Tab]) -> str:
+            name = f", current name {json.dumps(current[window_id])}" if current.get(window_id) else ""
+            return f"Window {n} ({len(members)} tabs){name}:\n"
+
         user = "\n\n".join(
-            f"Window {n} ({len(members)} tabs):\n" + summarize_sites(members, max_sites=8)
-            for n, members in enumerate(by_window.values())
+            header(n, window_id, members) + summarize_sites(members, max_sites=8)
+            for n, (window_id, members) in enumerate(by_window.items())
         )
         parsed = self._chat(_DESCRIBE_SYSTEM, user)
         named = {}

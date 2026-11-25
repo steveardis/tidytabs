@@ -226,3 +226,14 @@ def test_redact_url_sends_only_the_scheme_and_host_for_other_schemes():
     assert redact_url("file:///Users/me/taxes.pdf") == "file:"
     assert redact_url("chrome://extensions/?id=abc") == "chrome://extensions"
     assert redact_url("data:text/html,secret") == "data:"
+
+
+def test_describe_windows_sends_current_names_and_the_keep_rule():
+    content = json.dumps({"windows": [{"n": 0, "name": "Tickets", "description": "Jira"}, {"n": 1, "name": "Reading", "description": "Articles"}]})
+    post = FakePost(content)
+    Advisor("key", "m", post).describe_windows(site_tabs(), current={"w1": "Jira Work"})
+    system = post.request[2]["messages"][0]["content"]
+    user = post.request[2]["messages"][1]["content"]
+    assert 'Window 0 (5 tabs), current name "Jira Work":' in user
+    assert "Window 1 (1 tabs):" in user
+    assert "current name" in system and "keep" in system.lower()

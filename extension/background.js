@@ -36,6 +36,7 @@ async function run(cmd, args) {
 
   if (cmd === "list") {
     const windows = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
+    const groups = await chrome.tabGroups.query({});
     return windows.map((w) => ({
       id: w.id,
       tabs: w.tabs.map((t) => ({
@@ -43,7 +44,10 @@ async function run(cmd, args) {
         title: t.title || "",
         url: t.url || t.pendingUrl || "",
         lastAccessed: t.lastAccessed || null,
+        groupId: t.groupId,
+        pinned: t.pinned,
       })),
+      groups: groups.filter((g) => g.windowId === w.id).map((g) => ({ id: g.id, title: g.title || "" })),
     }));
   }
 
@@ -75,6 +79,25 @@ async function run(cmd, args) {
       }
     }
     return { moved, missing, windowId };
+  }
+
+  if (cmd === "label") {
+    // One tab group for the whole window, named after the window. A window with
+    // several groups belongs to the user, so it is left alone.
+    const groups = await chrome.tabGroups.query({ windowId: args.windowId });
+    if (groups.length > 1) return { grouped: 0, skipped: "several groups" };
+    const tabs = await chrome.tabs.query({ windowId: args.windowId });
+    const ids = tabs.filter((t) => !t.pinned).map((t) => t.id);
+    if (!ids.length) return { grouped: 0 };
+    let groupId;
+    if (groups.length === 1) {
+      groupId = await chrome.tabs.group({ groupId: groups[0].id, tabIds: ids });
+      await chrome.tabGroups.update(groupId, { title: args.title });
+    } else {
+      groupId = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId: args.windowId } });
+      await chrome.tabGroups.update(groupId, { title: args.title, color: args.color || "grey" });
+    }
+    return { grouped: ids.length, groupId };
   }
 
   if (cmd === "focus") {

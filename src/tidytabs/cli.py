@@ -18,8 +18,10 @@ from tidytabs.extension import (
     EXTENSION_DIR,
     ExtensionClient,
     ExtensionError,
+    WindowGroups,
     bundled_extension_id,
     bundled_extension_version,
+    color_for,
     install_native_host,
 )
 from tidytabs.history import History
@@ -235,9 +237,12 @@ def _with_unsorted(tabs: list[Tab], groups: dict[str, list[str]]) -> dict[str, l
     return {**groups, UNSORTED: [t.tab_id for t in tabs if t.tab_id not in grouped]}
 
 
-def _existing_plans(tabs: list[Tab], namer, placer, console: Console):
-    """Keep the current windows: describe each one, then move only tabs that clearly belong elsewhere."""
-    described = _optional_ai(console, f"Asking {namer.model} to describe your windows...", lambda: namer.describe_windows(tabs))
+def _existing_plans(tabs: list[Tab], namer, placer, console: Console, current: dict[str, str]):
+    """Keep the current windows: describe each one, then move only tabs that clearly belong elsewhere.
+    Return the move plans and the window descriptions, or None if the AI did not answer."""
+    described = _optional_ai(
+        console, f"Asking {namer.model} to describe your windows...", lambda: namer.describe_windows(tabs, current)
+    )
     if not described:
         return None
     console.print(f"Keeping your {len(described)} windows. Use --fresh to plan new windows from scratch.")
@@ -254,56 +259,102 @@ def _existing_plans(tabs: list[Tab], namer, placer, console: Console):
         f" Tabs below {MIN_PLACE_CONFIDENCE:.0%} confidence stay where they are."
     )
     placements = {tid: (window_of[name], conf) for tid, (name, conf) in placement.placements.items() if name in window_of}
-    return plan_existing(tabs, placements, {wid: w.name for wid, w in described.items()}, MIN_PLACE_CONFIDENCE)
+    plans = plan_existing(tabs, placements, {wid: w.name for wid, w in described.items()}, MIN_PLACE_CONFIDENCE)
+    return plans, described
+
+
+def _current_names(state: dict[str, WindowGroups]) -> dict[str, str]:
+    return {window_id: g.title for window_id, g in state.items() if g.title}
+
+
+def _apply_labels(browser, names: dict[str, str], state: dict[str, WindowGroups], console: Console) -> None:
+    """Name each window with one tab group. Windows that hold several groups are the user's, so skip them."""
+    labeled, skipped = 0, []
+    for window_id, name in names.items():
+        groups = state.get(window_id, WindowGroups(None, 0))
+        if groups.count > 1:
+            skipped.append(name)
+            continue
+        browser.label(window_id, name, color_for(name))
+        labeled += 1
+        if groups.title and groups.title != name:
+            console.print(f"Renamed: {groups.title} -> {name}")
+    message = f"Labeled {labeled} windows with a tab group."
+    if skipped:
+        message += f" Skipped {len(skipped)} windows that already hold several groups: {', '.join(skipped)}."
+    console.print(message)
 
 
 def run_organize(browser, history: History, prompter: Prompter, namer, placer, console: Console, fresh: bool = False) -> None:
     """`browser` is the extension client: it moves tabs without a reload.
 
     With 13 windows or fewer, the current windows are the groups, so a second run moves only
-    misplaced tabs. With more windows, or with `fresh`, the AI plans new windows."""
+    misplaced tabs. With more windows, or with `fresh`, the AI plans new windows.
+    At the end, each named window gets one tab group with its name."""
     tabs = [t for t in browser.list_tabs() if category(t) != "New Tab"]
-    plans = None
+    state = browser.window_groups()
+    existing = None
     if not fresh and namer is not None and placer is not None and 2 <= len(windows_in_order(tabs)) <= MAX_WINDOWS + 1:
-        plans = _existing_plans(tabs, namer, placer, console)
-    if plans is None:
+        existing = _existing_plans(tabs, namer, placer, console, _current_names(state))
+    labels: dict[str, str] = {}
+    if existing is not None:
+        plans, described = existing
+        labels = {window_id: w.name for window_id, w in described.items()}
+    else:
         groups = _ai_groups(tabs, namer, placer, console)
         if not groups:
             big = [g for g in group_by_category(tabs) if len(g.tabs) >= MIN_WINDOW_GROUP][:MAX_WINDOWS]
             groups = _with_unsorted(tabs, {g.name: [t.tab_id for t in g.tabs] for g in big})
         plans = plan_windows(tabs, groups)
-    if not plans:
-        console.print("Each group is already in its window. Nothing to move.")
-        return
 
+    for plan, result in _move_selected(browser, plans, prompter, console):
+        if existing is None and result.window_id:
+            labels[result.window_id] = plan.name
+    # Label after the moves: a tab that moves into a window does not join its group by itself.
+    if labels:
+        _apply_labels(browser, labels, state, console)
+
+
+def _move_selected(browser, plans, prompter: Prompter, console: Console) -> list:
+    """Show the plans, ask which to carry out, and move the tabs. Return (plan, result) pairs."""
+    if not plans:
+        console.print("Each tab is already in its window. Nothing to move.")
+        return []
     table = _table("Proposed moves", ["Window", "Tabs to move", "Already there", "Target"])
     for p in plans:
         target = "existing window" if p.target_window_id else "new window"
         table.add_row(p.name, str(len(p.tabs)), str(p.staying), target)
     console.print(table)
-    console.print(
-        "Moved tabs keep their pages. Nothing reloads."
-    )
+    console.print("Moved tabs keep their pages. Nothing reloads.")
 
     items = [(f"{p.name} (move {len(p.tabs)} tabs)", p.name, True) for p in plans]
     chosen = set(prompter.pick("Select the windows to fill", items))
     selected = [p for p in plans if p.name in chosen]
     if not selected or not prompter.confirm(f"Move {sum(len(p.tabs) for p in selected)} tabs?"):
         console.print("Nothing moved.")
-        return
+        return []
+    done = []
     for p in selected:
         result = browser.move_tabs(p.tabs, p.target_window_id)
         where = "its existing window" if p.target_window_id else "a new window"
         gone = f" {len(result.missing)} tabs were already closed." if result.missing else ""
         console.print(f"{p.name}: moved {result.moved} tabs into {where}.{gone}")
+        done.append((p, result))
+    return done
 
 
 def run_windows(browser, prompter: Prompter, namer, console: Console) -> None:
-    """Show a title for each window, and bring the chosen window to the front."""
+    """Name each window (with the AI also as a tab group), and bring the chosen window to the front."""
     tabs = browser.list_tabs()
+    state = browser.window_groups()
     described = None
     if namer is not None:
-        described = _optional_ai(console, f"Asking {namer.model} to describe your windows...", lambda: namer.describe_windows(tabs))
+        described = _optional_ai(
+            console, f"Asking {namer.model} to describe your windows...",
+            lambda: namer.describe_windows(tabs, _current_names(state)),
+        )
+    if described:
+        _apply_labels(browser, {window_id: w.name for window_id, w in described.items()}, state, console)
     described = described or local_window_names(tabs)
     by_window = windows_in_order(tabs)
 
