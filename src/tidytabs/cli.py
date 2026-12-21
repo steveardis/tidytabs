@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -38,12 +38,14 @@ from tidytabs.llm import (
 )
 from tidytabs.models import Tab
 from tidytabs.native_host import default_socket_dir
+from tidytabs.schedule import schedule_off, schedule_on
 from tidytabs.planner import (
     CLOSE_THRESHOLD,
     Suggestion,
     find_duplicates,
     group_by_category,
     plan_existing,
+    plan_tidy,
     plan_windows,
     suggest,
 )
@@ -55,12 +57,15 @@ PICK = "Pick tabs one by one"
 CLOSE_ALL = "Close all tabs in this group"
 KEEP_ALL = "Keep all tabs in this group"
 SKIP = "Skip this group (learn nothing)"
+READ_LATER = "Save to read later and close"
+READ_LATER_FOLDER = "tidytabs read later"
 FINISH = "Stop the review here"
 
 MIN_WINDOW_TABS = 5  # a smaller topic goes to the Other window
 MAX_WINDOWS = 16
 MIN_PLACE_CONFIDENCE = 0.6
 OTHER = "Other"
+IDLE_HOURS = 4
 CANCEL = "Cancel"
 MATCH_THRESHOLD = 0.5
 MAX_RESULTS = 10
@@ -142,7 +147,8 @@ def _label(tab: Tab, reason: str = "") -> str:
     return f"{title}  [{reason}]" if reason else title
 
 
-def run_review(browser, history: History, prompter: Prompter, advisor, console: Console) -> None:
+def run_review(browser, history: History, prompter: Prompter, advisor, console: Console, saver=None) -> None:
+    """`saver` is the extension client, or None. With it, a group can be saved as bookmarks and closed."""
     now = datetime.now(timezone.utc)
     tabs = browser.list_tabs()
     history.mark_seen(tabs, now)
@@ -164,13 +170,18 @@ def run_review(browser, history: History, prompter: Prompter, advisor, console: 
 
     to_close: list[Tab] = []
     to_keep: list[Tab] = []
+    to_save: list[Tab] = []
+    options = [CLOSE_SUGGESTED, PICK, CLOSE_ALL] + ([READ_LATER] if saver else []) + [KEEP_ALL, SKIP, FINISH]
     for g in groups:
         suggested = [t for t in g.tabs if suggestions[t.tab_id].close]
         console.print(f"\n[bold]{g.name}[/]: {len(g.tabs)} tabs, {len(suggested)} suggested for close")
-        answer = prompter.choose(f"{g.name}: what do you want to do?", [CLOSE_SUGGESTED, PICK, CLOSE_ALL, KEEP_ALL, SKIP, FINISH])
+        answer = prompter.choose(f"{g.name}: what do you want to do?", options)
         if answer == FINISH:
             break
         if answer == SKIP:
+            continue
+        if answer == READ_LATER:
+            to_save += g.tabs
             continue
         if answer == CLOSE_SUGGESTED:
             chosen = {t.tab_id for t in suggested}
@@ -184,13 +195,18 @@ def run_review(browser, history: History, prompter: Prompter, advisor, console: 
         to_close += [t for t in g.tabs if t.tab_id in chosen]
         to_keep += [t for t in g.tabs if t.tab_id not in chosen]
 
-    if not to_close and not to_keep:
+    if not to_close and not to_keep and not to_save:
         console.print("Nothing reviewed.")
         return
-    if to_close and not prompter.confirm(f"Close {len(to_close)} tabs now?"):
+    question = f"Close {len(to_close) + len(to_save)} tabs now?"
+    if to_save:
+        question += f" ({len(to_save)} are saved to \"{READ_LATER_FOLDER}\" first.)"
+    if (to_close or to_save) and not prompter.confirm(question):
         console.print("No tabs closed. Nothing recorded.")
         return
 
+    saved = _save_for_later(saver, to_save, console)
+    to_close = to_close + saved
     result = browser.close_tabs(to_close)
     missing = set(result.missing)
     # Duplicates and empty pages say nothing about the user's taste, so they are not learned from.
@@ -203,6 +219,24 @@ def run_review(browser, history: History, prompter: Prompter, advisor, console: 
         + (f" ({len(missing)} were already gone)" if missing else "")
         + f". Learned from {len(learn_close)} closes and {len(learn_keep)} keeps."
     )
+
+
+def _save_for_later(saver, tabs: list[Tab], console: Console) -> list[Tab]:
+    """Save tabs as bookmarks in one folder for each day. Return the tabs that were saved.
+    A tab that could not be saved stays open."""
+    if not tabs:
+        return []
+    subfolder = date.today().isoformat()
+    try:
+        failed = saver.bookmark(tabs, READ_LATER_FOLDER, subfolder)
+    except ExtensionError as e:
+        console.print(f"[red]Could not save to read later, so those tabs stay open:[/] {e}")
+        return []
+    saved = [t for t in tabs if t.url not in failed]
+    console.print(f"Saved {len(saved)} tabs to bookmarks: {READ_LATER_FOLDER} / {subfolder}.")
+    if len(saved) < len(tabs):
+        console.print(f"[yellow]{len(tabs) - len(saved)} tabs could not be saved, so they stay open.[/]")
+    return saved
 
 
 def _ai_groups(tabs: list[Tab], namer, placer, console: Console) -> dict[str, list[str]] | None:
@@ -431,8 +465,10 @@ COMMANDS = [
     ("organize", "Sort tabs into windows by topic. Moves only misplaced tabs. Add --fresh to start over."),
     ("windows", "Show a title for each window, and bring the one you pick to the front."),
     ('find "crab meat recipe"', "Find an open tab by meaning, and bring it to the front."),
+    ("tidy", "Close duplicate tabs and put tabs you have not used for 4 hours to sleep. No questions."),
+    ("schedule on|off", "Run tidy every hour in the background, or stop it."),
     ("stats", "Show what you usually close and keep."),
-    ("install-extension", "Register the browser extension helper. Needed by organize, windows, and find."),
+    ("install-extension", "Register the browser extension helper. Needed by organize, windows, find, and tidy."),
 ]
 
 
@@ -459,6 +495,40 @@ def run_overview(console: Console, browser: str, history: History) -> None:
         f"\nLearned from: {closed} closes and {kept} keeps"
         "\n\nAdd --help for all options."
     )
+
+
+def run_tidy(browser, console: Console, now_ms: float | None = None, dry_run: bool = False) -> None:
+    """Close duplicates and empty new tab pages, and put idle tabs to sleep. No questions:
+    one copy of each page always stays open, and sleeping tabs stay in place."""
+    tabs = browser.list_tabs()
+    plan = plan_tidy(tabs, now_ms if now_ms is not None else time.time() * 1000, IDLE_HOURS)
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    if dry_run:
+        console.print(f"{stamp} Would close {len(plan.close)} duplicate tabs and empty pages:")
+        for t in plan.close[:20]:
+            console.print(f"  {(t.title or t.url)[:90]}")
+        console.print(f"Would put {len(plan.sleep)} tabs to sleep that were not used for {IDLE_HOURS} hours.")
+        return
+    closed = browser.close_tabs(plan.close)
+    slept = browser.sleep_tabs(plan.sleep)
+    console.print(
+        f"{stamp} Closed {closed.closed} duplicate tabs and empty pages."
+        f" Put {slept} tabs to sleep that were not used for {IDLE_HOURS} hours."
+    )
+
+
+def run_schedule(console: Console, words: list[str], browser: str) -> int:
+    choice = words[0] if words else ""
+    if choice == "on":
+        path = schedule_on(browser=browser)
+        console.print(f"tidy now runs every hour for {browser}. Log: {default_socket_dir() / 'tidy.log'}")
+        console.print(f"[dim]Launch agent: {path}. Stop it with: tidytabs schedule off[/]")
+        return 0
+    if choice == "off":
+        console.print("Stopped the hourly tidy." if schedule_off() else "No hourly tidy was scheduled.")
+        return 0
+    console.print("Use: tidytabs schedule on, or tidytabs schedule off")
+    return 2
 
 
 def run_stats(history: History, console: Console) -> None:
@@ -497,9 +567,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tidytabs", description="Review, close, and organize browser tabs.")
     parser.add_argument(
         "command", nargs="?", default=None,
-        choices=["review", "organize", "windows", "find", "stats", "install-extension"],
+        choices=["review", "organize", "windows", "find", "tidy", "schedule", "stats", "install-extension"],
     )
-    parser.add_argument("query", nargs="*", help="for find: what you look for, for example: crab meat recipe")
+    parser.add_argument("query", nargs="*", help='find: what you look for, for example "crab meat recipe". schedule: on or off')
+    parser.add_argument("--dry-run", action="store_true", help="tidy: show what would change, and change nothing")
     parser.add_argument("--fresh", action="store_true", help="organize: plan new windows from scratch")
     parser.add_argument("--browser", "-b", default=os.environ.get("TIDYTABS_BROWSER", "brave"), choices=["brave", "chrome"])
     parser.add_argument("--no-ai", action="store_true", help="do not send tabs to the AI")
@@ -520,10 +591,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "install-extension":
         return run_install(console)
+    if args.command == "schedule":
+        return run_schedule(console, args.query, args.browser)
     if args.command == "find" and not args.query:
         console.print('Tell find what to look for, for example: tidytabs find "crab meat recipe"')
         return 2
-    if args.command in {"organize", "windows", "find"}:
+    if args.command in {"organize", "windows", "find", "tidy"}:
         mover = ExtensionClient(args.browser)
         if not mover.available():
             console.print(mover.help_text())
@@ -533,6 +606,14 @@ def main(argv: list[str] | None = None) -> int:
             console.print(mover.outdated_help(running, bundled))
             return 1
 
+    if args.command == "tidy":
+        try:
+            run_tidy(mover, console, dry_run=args.dry_run)
+        except ExtensionError as e:
+            console.print(f"[red]Browser error:[/] {e}")
+            return 1
+        return 0
+
     key = None if args.no_ai else resolve_api_key(os.environ)
     if key is None and not args.no_ai:
         console.print("[dim]No OpenRouter key in OPENROUTER_API_KEY or the Keychain. Using local rules only.[/]")
@@ -540,7 +621,11 @@ def main(argv: list[str] | None = None) -> int:
         browser = Browser(args.browser)
         if args.command == "review":
             decider = JevDecider(key, args.model) if key else None
-            run_review(browser, history, QuestionaryPrompter(), decider, console)
+            client = ExtensionClient(args.browser)
+            saver = client if client.available() and client.running_version() == bundled_extension_version() else None
+            if saver is None:
+                console.print("[dim]The extension is not ready, so \"read later\" is off for this review.[/]")
+            run_review(browser, history, QuestionaryPrompter(), decider, console, saver=saver)
         elif args.command == "organize":
             namer = Advisor(key, args.group_model) if key else None
             placer = JevDecider(key, args.model) if key else None

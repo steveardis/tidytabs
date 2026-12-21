@@ -16,10 +16,12 @@ $ tidytabs find "crab meat recipe"
 | Command | What it does |
 |---|---|
 | `tidytabs` | Shows the commands, and whether the extension and the AI key are ready. |
-| `tidytabs review` | Groups your tabs (Jira, GitHub, Search, and so on) and suggests tabs to close. You choose what to close, and the tool learns from each choice. |
+| `tidytabs review` | Groups your tabs (Jira, GitHub, Search, and so on) and suggests tabs to close. You choose what to close or save to read later, and the tool learns from each choice. |
 | `tidytabs organize` | Sorts tabs into windows by topic. Tabs move without a reload. A second run moves only the tabs that are out of place. |
 | `tidytabs windows` | Gives each window a title and a description, shows the title as a tab group, and brings the window you pick to the front. |
 | `tidytabs find "words"` | Finds open tabs that match what you describe, and brings the tab you pick to the front. |
+| `tidytabs tidy` | Closes duplicate tabs and puts tabs you have not used for 4 hours to sleep. It asks no questions. |
+| `tidytabs schedule on` | Runs `tidy` every hour in the background. `tidytabs schedule off` stops it. |
 | `tidytabs stats` | Shows how often you close and keep each kind of tab. |
 
 The AI parts are optional. Without an OpenRouter key, tidytabs uses only local rules and your own history, and no tab data leaves your Mac.
@@ -73,6 +75,8 @@ Duplicate tabs and empty new tab pages are always suggested for close. For all o
 - **With an OpenRouter key**, [TypeSafe Jev](https://openrouter.ai/typesafe/jev-1.14) decides. Jev is a decisions model: it answers typed questions with calibrated probabilities, not text. For each tab, the tool asks "should the user close this tab?" through the OpenRouter Decisions API, 300 tabs for each request. The context contains your 100 newest closes and 100 newest keeps as examples, your counts for each kind of tab, and the age of each tab. A tab is suggested for close at 70% or more. About 1,000 tabs take 2 to 3 seconds and cost about $0.01.
 - **Without a key, or if the AI call fails**, a local naive Bayes scorer decides from your history. It uses the kind of tab, the domain, the first part of the path, the title words, and the tab age.
 
+For each group, you can also choose "Save to read later and close". The tool saves the tabs as bookmarks in "Other bookmarks / tidytabs read later / <date>", and then closes them. Bookmarks sync to your other devices. A tab that cannot be saved stays open. This choice needs the browser extension.
+
 Each group that you review teaches the tool. Tabs that you close count as "close", and tabs that you leave open count as "keep". A skipped group teaches nothing. Duplicates teach nothing, because they say nothing about your preferences.
 
 ### organize: tabs into windows
@@ -107,11 +111,21 @@ In both cases, each window holds one topic. The chat model names windows by proj
 
 `windows` names and describes each window with the chat model, or with the largest kinds of tab without a key. `find` asks Jev, for each tab, whether the tab matches your words, and shows up to 10 tabs at 50% or more. Without a key, `find` matches words in titles and URLs.
 
+### tidy: duplicates and sleeping tabs
+
+`tidy` asks no questions, so it does only safe changes:
+
+- It closes duplicate tabs and keeps the copy that you used most recently. One copy of each page always stays open. It also closes empty new tab pages.
+- It puts tabs to sleep that you have not used for 4 hours. A sleeping tab stays in its place but uses no memory until you click it.
+- It never closes or puts to sleep the active tab of a window, a pinned tab, or a tab that plays sound.
+
+Run `tidytabs tidy --dry-run` to see what would change. `tidytabs schedule on` runs `tidy` every hour with a macOS launch agent (`~/Library/LaunchAgents/com.tidytabs.tidy.plist`), and writes a log to `~/.local/share/tidytabs/tidy.log`.
+
 ### The browser extension
 
 Chromium's AppleScript support cannot move a tab without a reload. The tidytabs extension uses the browser's own `chrome.tabs.move` instead, so a moved tab keeps its page, scroll position, and back history. New windows open without focus.
 
-The browser starts a small native messaging host (a helper program) when the extension loads. The command line tool talks to that helper through a Unix socket at `~/.local/share/tidytabs/<browser>.sock`. Only your user can open the socket. `organize`, `windows`, and `find` need the extension. If it is not running, or if it is older than the project, the tool stops before it changes anything and tells you what to do.
+The browser starts a small native messaging host (a helper program) when the extension loads. The command line tool talks to that helper through a Unix socket at `~/.local/share/tidytabs/<browser>.sock`. Only your user can open the socket. `organize`, `windows`, `find`, and `tidy` need the extension. If it is not running, or if it is older than the project, the tool stops before it changes anything and tells you what to do.
 
 ### Web apps
 

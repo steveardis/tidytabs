@@ -46,6 +46,9 @@ async function run(cmd, args) {
         lastAccessed: t.lastAccessed || null,
         groupId: t.groupId,
         pinned: t.pinned,
+        active: t.active,
+        audible: !!t.audible,
+        discarded: !!t.discarded,
       })),
       groups: groups.filter((g) => g.windowId === w.id).map((g) => ({ id: g.id, title: g.title || "" })),
     }));
@@ -81,6 +84,52 @@ async function run(cmd, args) {
     return { moved, missing, windowId };
   }
 
+  if (cmd === "close") {
+    let closed = 0;
+    const missing = [];
+    for (const id of args.tabIds) {
+      try {
+        await chrome.tabs.remove(id);
+        closed++;
+      } catch (e) {
+        missing.push(id);
+      }
+    }
+    return { closed, missing };
+  }
+
+  if (cmd === "discard") {
+    // A discarded tab stays in its place but frees its memory until the user clicks it.
+    let slept = 0;
+    const failed = [];
+    for (const id of args.tabIds) {
+      try {
+        if (await chrome.tabs.discard(id)) slept++;
+        else failed.push(id);
+      } catch (e) {
+        failed.push(id);
+      }
+    }
+    return { slept, failed };
+  }
+
+  if (cmd === "bookmark") {
+    // Saves into Other Bookmarks / <folder> / <subfolder>.
+    const root = await findOrCreateFolder(args.folder, null);
+    const day = await findOrCreateFolder(args.subfolder, root.id);
+    const failed = [];
+    let saved = 0;
+    for (const item of args.items) {
+      try {
+        await chrome.bookmarks.create({ parentId: day.id, title: item.title, url: item.url });
+        saved++;
+      } catch (e) {
+        failed.push(item.url);
+      }
+    }
+    return { saved, failed };
+  }
+
   if (cmd === "label") {
     // One tab group for the whole window, named after the window. A window with
     // several groups belongs to the user, so it is left alone.
@@ -107,6 +156,15 @@ async function run(cmd, args) {
   }
 
   throw new Error("unknown command: " + cmd);
+}
+
+async function findOrCreateFolder(title, parentId) {
+  if (parentId) {
+    const children = await chrome.bookmarks.getChildren(parentId);
+    return children.find((c) => !c.url && c.title === title) || chrome.bookmarks.create({ parentId, title });
+  }
+  const found = (await chrome.bookmarks.search({ title })).find((b) => !b.url);
+  return found || chrome.bookmarks.create({ title });
 }
 
 connect();
