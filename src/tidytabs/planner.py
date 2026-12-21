@@ -123,11 +123,16 @@ def plan_existing(
     min_confidence: float,
 ) -> list[WindowPlan]:
     """Keep the existing windows as the groups. A tab moves only if the AI places it in a
-    different window with `min_confidence` or more. Unsure tabs stay where they are."""
+    different window with `min_confidence` or more. Unsure tabs stay where they are.
+    Keys in `names` that start with "new:" are new windows to create."""
     moving: dict[str, list[Tab]] = defaultdict(list)
     for t in tabs:
         target, confidence = placements.get(t.tab_id, (None, 0.0))
         if target in names and target != t.window_id and confidence >= min_confidence:
             moving[target].append(t)
     staying = Counter(t.window_id for t in tabs)
-    return [WindowPlan(names[w], moving[w], w, staying[w]) for w in names if moving[w]]
+    # A key that starts with "new:" is a proposed new window: its tabs go into a new browser window.
+    return [
+        WindowPlan(names[w], moving[w], None if w.startswith("new:") else w, staying[w])
+        for w in names if moving[w]
+    ]

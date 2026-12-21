@@ -37,6 +37,23 @@ class ExtensionError(RuntimeError):
 class MoveResult:
     moved: int
     missing: list[str]
+    window_id: str | None = None  # the window the tabs went into
+
+
+@dataclass(frozen=True)
+class WindowGroups:
+    """The tab groups in one window. `title` is set only when the window has exactly one group."""
+
+    title: str | None
+    count: int
+
+
+GROUP_COLORS = ["blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange", "grey"]
+
+
+def color_for(name: str) -> str:
+    """The same window name always gets the same group color."""
+    return GROUP_COLORS[int(hashlib.sha256(name.encode()).hexdigest(), 16) % len(GROUP_COLORS)]
 
 
 class ExtensionClient:
@@ -102,7 +119,20 @@ class ExtensionClient:
             tabIds=[int(t.tab_id) for t in tabs],
             windowId=int(target_window_id) if target_window_id is not None else None,
         )
-        return MoveResult(result["moved"], [str(m) for m in result.get("missing", [])])
+        window = result.get("windowId")
+        return MoveResult(result["moved"], [str(m) for m in result.get("missing", [])], str(window) if window is not None else None)
+
+    def window_groups(self) -> dict[str, WindowGroups]:
+        groups = {}
+        for w in self._call("list"):
+            titled = [g for g in w.get("groups", [])]
+            title = (titled[0].get("title") or None) if len(titled) == 1 else None
+            groups[str(w["id"])] = WindowGroups(title, len(titled))
+        return groups
+
+    def label(self, window_id: str, title: str, color: str) -> None:
+        """Put the window's unpinned tabs into one tab group named `title`."""
+        self._call("label", windowId=int(window_id), title=title, color=color)
 
     def focus(self, window_id: str, tab_id: str | None = None) -> None:
         """Bring a window to the front. If `tab_id` is given, make that tab active first."""

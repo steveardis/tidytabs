@@ -164,7 +164,7 @@ def test_place_maps_choices_to_window_names():
     assert result.cost == 0.002
     q = post.requests[0]["questions"]["tab_0"]
     assert q["type"] == "choice"
-    assert q["criteria"] == {"w1": "Tickets: Jira work", "w2": "Reading: Articles"}
+    assert q["criteria"] == {"w1": "Tickets: Jira work", "w2": "Reading: Articles", "none": "None of these windows fits this tab."}
     assert "secret" not in json.dumps(post.requests[0])
 
 
@@ -226,3 +226,47 @@ def test_redact_url_sends_only_the_scheme_and_host_for_other_schemes():
     assert redact_url("file:///Users/me/taxes.pdf") == "file:"
     assert redact_url("chrome://extensions/?id=abc") == "chrome://extensions"
     assert redact_url("data:text/html,secret") == "data:"
+
+
+def test_describe_windows_sends_current_names_and_the_keep_rule():
+    content = json.dumps({"windows": [{"n": 0, "name": "Tickets", "description": "Jira"}, {"n": 1, "name": "Reading", "description": "Articles"}]})
+    post = FakePost(content)
+    Advisor("key", "m", post).describe_windows(site_tabs(), current={"w1": "Jira Work"})
+    system = post.request[2]["messages"][0]["content"]
+    user = post.request[2]["messages"][1]["content"]
+    assert 'Window 0 (5 tabs), current name "Jira Work":' in user
+    assert "Window 1 (1 tabs):" in user
+    assert "current name" in system and "keep" in system.lower()
+    assert "never by a site name" in system
+
+
+def test_name_windows_asks_for_one_topic_per_window():
+    post = FakePost(json.dumps({"windows": []}))
+    Advisor("key", "m", post).name_windows(site_tabs())
+    system = post.request[2]["messages"][0]["content"]
+    assert "one topic" in system
+    assert "16" in system
+    assert "Other" in system
+
+
+def test_place_offers_a_none_option_and_reports_it_as_no_window():
+    windows = [Window("Tickets", "Jira work")]
+    post = FakeChoicePost({"A-1 Bug - Jira": ("w1", 0.95), "Inbox": ("none", 0.9), "Search": ("none", 0.8)})
+    result = JevDecider("key", post=post).place(three_tabs(), windows)
+    assert result.placements == {"t1": ("Tickets", 0.95), "t2": (None, 0.9), "t3": (None, 0.8)}
+    assert "none" in post.requests[0]["questions"]["tab_0"]["criteria"]
+
+
+def test_describe_windows_can_split_a_mixed_window():
+    content = json.dumps({"windows": [
+        {"n": 0, "split": [{"name": "Recipes", "description": "Cooking"}, {"name": "Shopping", "description": "Orders"}]},
+        {"n": 1, "name": "Reading", "description": "Articles"},
+    ]})
+    post = FakePost(content)
+    described = Advisor("key", "m", post).describe_windows(site_tabs())
+    assert described == {
+        "w1": Window("Recipes", "Cooking"),
+        "w2": Window("Reading", "Articles"),
+        "new:1": Window("Shopping", "Orders"),
+    }
+    assert "split" in post.request[2]["messages"][0]["content"]

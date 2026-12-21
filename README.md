@@ -18,7 +18,7 @@ $ tidytabs find "crab meat recipe"
 | `tidytabs` | Shows the commands, and whether the extension and the AI key are ready. |
 | `tidytabs review` | Groups your tabs (Jira, GitHub, Search, and so on) and suggests tabs to close. You choose what to close, and the tool learns from each choice. |
 | `tidytabs organize` | Sorts tabs into windows by topic. Tabs move without a reload. A second run moves only the tabs that are out of place. |
-| `tidytabs windows` | Gives each window a title and a description, and brings the window you pick to the front. |
+| `tidytabs windows` | Gives each window a title and a description, shows the title as a tab group, and brings the window you pick to the front. |
 | `tidytabs find "words"` | Finds open tabs that match what you describe, and brings the tab you pick to the front. |
 | `tidytabs stats` | Shows how often you close and keep each kind of tab. |
 
@@ -77,19 +77,31 @@ Each group that you review teaches the tool. Tabs that you close count as "close
 
 ### organize: tabs into windows
 
-With 13 windows or fewer, `organize` keeps your current windows:
+With 17 windows or fewer, `organize` keeps your current windows:
 
 1. A fast chat model (default: Claude Haiku 5.5) gives each window a name and a description.
 2. Jev places each tab in one of those windows.
 3. A tab moves only if Jev places it in a different window with 60% confidence or more. Unsure tabs stay where they are.
+4. Jev can also answer that a tab fits no window. With 60% confidence or more, that tab moves to the "Other" window. If you have no "Other" window, the tool makes one.
+5. If a window mixes unrelated topics with 5 or more tabs each, the chat model can split it. The largest topic keeps the window, and each other topic gets a new window.
 
-With more than 13 windows, or with `--fresh`, `organize` plans new windows:
+With more than 17 windows, or with `--fresh`, `organize` plans new windows:
 
-1. The chat model reads one line for each site, with up to 3 sample titles, and names 6 to 12 windows.
-2. Jev places each tab. Tabs below 60% confidence go to one "Unsorted" window, so no small windows remain.
+1. The chat model reads one line for each site, with up to 3 sample titles, and names up to 16 windows.
+2. Jev places each tab. A tab goes to one "Other" window if Jev is less than 60% sure, if the tab fits no window, or if its topic has fewer than 5 tabs. So no small windows remain.
 3. Each group goes into the existing window that already holds most of its tabs. A group with no such window gets a new one.
 
 Before anything moves, the tool shows the plan and asks you to select the windows and confirm. Without a key, `organize` groups tabs by kind (for example Jira or GitHub).
+
+### Window names as tab groups
+
+Browser windows cannot have names, but tab groups can. After `organize` or `windows` names your windows with the AI, the tool puts all unpinned tabs of each window into one tab group with the window's name. The name then shows at the left end of the tab strip.
+
+- The AI sees each window's current group name. It keeps the name while the name still fits the tabs, and changes it only when the window's content clearly changed. The tool prints each rename.
+- If you rename a group in the browser, the AI sees your name and keeps it while it fits.
+- A window that already holds 2 or more tab groups is yours, so the tool never changes it.
+
+In both cases, each window holds one topic. The chat model names windows by project, task, or topic, never by a site name, and never joins two topics in one name.
 
 ### windows and find
 
@@ -125,7 +137,6 @@ Web apps that you installed from the browser (for example Gmail) run in their ow
 ## Limits
 
 - macOS only.
-- The tool cannot read or create tab groups or window names.
 - The extension is loaded as an unpacked extension in Developer mode. It is not in the Chrome Web Store.
 
 ## Develop
