@@ -136,3 +136,42 @@ def plan_existing(
         WindowPlan(names[w], moving[w], None if w.startswith("new:") else w, staying[w])
         for w in names if moving[w]
     ]
+
+
+@dataclass(frozen=True)
+class TidyPlan:
+    close: list[Tab]
+    sleep: list[Tab]
+
+
+def _protected(t: Tab) -> bool:
+    """Tabs that tidy never closes or puts to sleep: what the user looks at, keeps, or listens to."""
+    return t.active or t.pinned or t.audible
+
+
+def plan_tidy(tabs: list[Tab], now_ms: float, idle_hours: float = 4) -> TidyPlan:
+    """Close duplicates (keep the copy used most recently) and empty new tab pages.
+    Put tabs to sleep that were not used for `idle_hours`."""
+    close: list[Tab] = []
+    copies: dict[str, list[Tab]] = defaultdict(list)
+    for t in tabs:
+        if t.url in EMPTY_PAGES:
+            if not _protected(t):
+                close.append(t)
+        else:
+            copies[urldefrag(t.url).url].append(t)
+    for same in copies.values():
+        if len(same) < 2:
+            continue
+        keep = max(same, key=lambda t: (t.active, t.pinned, t.audible, t.last_accessed or 0))
+        close += [t for t in same if t is not keep and not _protected(t)]
+
+    closing = {t.tab_id for t in close}
+    limit = now_ms - idle_hours * 3600 * 1000
+    sleep = [
+        t for t in tabs
+        if t.tab_id not in closing and not _protected(t) and not t.discarded
+        and t.last_accessed is not None and t.last_accessed <= limit
+    ]
+    order = {t.tab_id: i for i, t in enumerate(tabs)}
+    return TidyPlan(sorted(close, key=lambda t: order[t.tab_id]), sleep)

@@ -3,6 +3,7 @@ from tidytabs.planner import (
     find_duplicates,
     group_by_category,
     plan_existing,
+    plan_tidy,
     plan_windows,
     suggest,
 )
@@ -140,3 +141,48 @@ def test_plan_existing_moves_only_confident_tabs_to_another_window():
     assert plans[0].target_window_id == "w2"
     assert [t.tab_id for t in plans[0].tabs] == ["b"]
     assert plans[0].staying == 2
+
+
+HOUR_MS = 3600 * 1000
+NOW_MS = 1_000 * HOUR_MS
+
+
+def live(tab_id, url, hours_ago=0.0, window_id="w1", **flags):
+    return Tab(window_id, tab_id, 0, "t", url, last_accessed=NOW_MS - hours_ago * HOUR_MS, **flags)
+
+
+def test_tidy_keeps_the_most_recently_used_copy_of_a_duplicate():
+    tabs = [live("old", "https://x.com/a", hours_ago=9), live("new", "https://x.com/a#top", hours_ago=1)]
+    plan = plan_tidy(tabs, now_ms=NOW_MS)
+    assert [t.tab_id for t in plan.close] == ["old"]
+
+
+def test_tidy_never_closes_active_pinned_or_audible_tabs():
+    tabs = [
+        live("recent", "https://x.com/a", hours_ago=0.1),
+        live("active", "https://x.com/a", hours_ago=5, active=True),
+        live("pinned", "https://x.com/a", hours_ago=5, pinned=True),
+        live("music", "https://x.com/a", hours_ago=5, audible=True),
+    ]
+    plan = plan_tidy(tabs, now_ms=NOW_MS)
+    assert {t.tab_id for t in plan.close} == {"recent"}  # the active copy is the one kept
+
+
+def test_tidy_closes_empty_new_tab_pages_that_are_not_active():
+    tabs = [live("n1", "chrome://newtab/"), live("n2", "chrome://newtab/", active=True)]
+    assert [t.tab_id for t in plan_tidy(tabs, now_ms=NOW_MS).close] == ["n1"]
+
+
+def test_tidy_puts_idle_tabs_to_sleep():
+    tabs = [
+        live("idle", "https://a.com/", hours_ago=5),
+        live("fresh", "https://b.com/", hours_ago=1),
+        live("idle-active", "https://c.com/", hours_ago=5, active=True),
+        live("idle-pinned", "https://d.com/", hours_ago=5, pinned=True),
+        live("idle-music", "https://e.com/", hours_ago=5, audible=True),
+        live("asleep", "https://f.com/", hours_ago=5, discarded=True),
+        live("dupe", "https://b.com/", hours_ago=5),
+    ]
+    plan = plan_tidy(tabs, now_ms=NOW_MS, idle_hours=4)
+    assert [t.tab_id for t in plan.sleep] == ["idle"]
+    assert [t.tab_id for t in plan.close] == ["dupe"]

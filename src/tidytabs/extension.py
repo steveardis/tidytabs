@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from tidytabs.browser import ActionResult
 from tidytabs.models import Tab
 from tidytabs.native_host import default_socket_dir
 
@@ -105,10 +106,29 @@ class ExtensionClient:
 
     def list_tabs(self) -> list[Tab]:
         return [
-            Tab(str(w["id"]), str(t["id"]), i, t.get("title") or "", t.get("url") or "")
+            Tab(
+                str(w["id"]), str(t["id"]), i, t.get("title") or "", t.get("url") or "",
+                last_accessed=t.get("lastAccessed"),
+                active=bool(t.get("active")),
+                pinned=bool(t.get("pinned")),
+                audible=bool(t.get("audible")),
+                discarded=bool(t.get("discarded")),
+            )
             for w in self._call("list")
             for i, t in enumerate(w["tabs"])
         ]
+
+    def close_tabs(self, tabs: list[Tab]) -> ActionResult:
+        if not tabs:
+            return ActionResult(0, [])
+        result = self._call("close", tabIds=[int(t.tab_id) for t in tabs])
+        return ActionResult(result["closed"], [str(m) for m in result.get("missing", [])])
+
+    def sleep_tabs(self, tabs: list[Tab]) -> int:
+        """Unload tabs from memory. They stay open and load again when clicked. Return how many slept."""
+        if not tabs:
+            return 0
+        return self._call("discard", tabIds=[int(t.tab_id) for t in tabs])["slept"]
 
     def move_tabs(self, tabs: list[Tab], target_window_id: str | None) -> MoveResult:
         """Move tabs to the end of an existing window, or into a new window if `target_window_id` is None."""

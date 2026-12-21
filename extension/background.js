@@ -46,6 +46,9 @@ async function run(cmd, args) {
         lastAccessed: t.lastAccessed || null,
         groupId: t.groupId,
         pinned: t.pinned,
+        active: t.active,
+        audible: !!t.audible,
+        discarded: !!t.discarded,
       })),
       groups: groups.filter((g) => g.windowId === w.id).map((g) => ({ id: g.id, title: g.title || "" })),
     }));
@@ -79,6 +82,35 @@ async function run(cmd, args) {
       }
     }
     return { moved, missing, windowId };
+  }
+
+  if (cmd === "close") {
+    let closed = 0;
+    const missing = [];
+    for (const id of args.tabIds) {
+      try {
+        await chrome.tabs.remove(id);
+        closed++;
+      } catch (e) {
+        missing.push(id);
+      }
+    }
+    return { closed, missing };
+  }
+
+  if (cmd === "discard") {
+    // A discarded tab stays in its place but frees its memory until the user clicks it.
+    let slept = 0;
+    const failed = [];
+    for (const id of args.tabIds) {
+      try {
+        if (await chrome.tabs.discard(id)) slept++;
+        else failed.push(id);
+      } catch (e) {
+        failed.push(id);
+      }
+    }
+    return { slept, failed };
   }
 
   if (cmd === "bookmark") {
